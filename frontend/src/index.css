@@ -1,0 +1,23 @@
+@import "leaflet/dist/leaflet.css";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+.leaflet-container {
+  font-family: inherit;
+  z-index: 1;
+}
+
+.drone-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9999px;
+  background: #ea580c;
+  border: 2.5px solid #ffffff;
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(234, 88, 12, 0.55);
+  font-size: 15px;
+}

@@ -1,0 +1,6 @@
+fastapi>=0.115.0
+uvicorn>=0.30.0
+python-multipart>=0.0.9
+pillow>=10.4.0
+# Optional for Member 2 when enabling trained YOLOv8 weights:
+# ultralytics>=8.3.0

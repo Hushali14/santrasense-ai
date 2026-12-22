@@ -1,0 +1,543 @@
+"""SantraSense AI — Main FastAPI Backend (Member 3)."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+import httpx
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from cv_analyzer import analyze_image_bytes
+from database import get_conn, init_db
+from seed_data import ORCHARD_CENTER, ORCHARD_NAME, now_iso, seed_database
+from sensor_sim import generate_reading
+from spray_engine import WIND_SAFETY_LIMIT_KMH, build_precision_mission
+
+BASE_DIR = Path(__file__).parent
+ANNOTATED_DIR = BASE_DIR / "static" / "annotated"
+ANNOTATED_DIR.mkdir(parents=True, exist_ok=True)
+AI_SERVICE_URL = os.getenv("AI_SERVICE_URL", "http://localhost:8001")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    seed_database(force=False)
+    yield
+
+
+app = FastAPI(
+    title="SantraSense AI Backend",
+    description="Precision monitoring, GIS zoning & human-in-the-loop spraying API for Nagpur/Vidarbha orange orchards.",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+
+
+class SimulateSensorRequest(BaseModel):
+    scenario: Literal["normal", "drought", "high_wind", "pest_risk"] = "normal"
+    zone_id: str = "Z-B2"
+
+
+class GenerateMissionRequest(BaseModel):
+    target_zone_ids: list[str] | None = None
+
+
+class ApproveMissionRequest(BaseModel):
+    approved_by: str = "Orchard Owner / Operator"
+    decision: Literal["approve", "reject", "rescout"]
+    note: str = ""
+
+
+def _row_to_zone(row) -> dict:
+    return {
+        "zone_id": row["zone_id"],
+        "name": row["name"],
+        "block_label": row["block_label"],
+        "area_acres": row["area_acres"],
+        "tree_count": row["tree_count"],
+        "status": row["status"],
+        "health_score": row["health_score"],
+        "dominant_issue": row["dominant_issue"],
+        "confidence": row["confidence"],
+        "moisture_pct": row["moisture_pct"],
+        "ripe_fruit_pct": row["ripe_fruit_pct"],
+        "unripe_fruit_pct": row["unripe_fruit_pct"],
+        "polygon": json.loads(row["polygon_json"]),
+        "center": [row["center_lat"], row["center_lng"]],
+        "recommended_action": row["recommended_action_en"],
+        "recommended_action_en": row["recommended_action_en"],
+        "recommended_action_mr": row["recommended_action_mr"],
+        "recommended_action_hi": row["recommended_action_hi"],
+        "last_inspected": row["last_inspected"],
+    }
+
+
+def _row_to_mission(row) -> dict:
+    return {
+        "mission_id": row["mission_id"],
+        "created_at": row["created_at"],
+        "status": row["status"],
+        "target_zones": json.loads(row["target_zones_json"]),
+        "total_orchard_acres": row["total_orchard_acres"],
+        "targeted_spray_acres": row["targeted_spray_acres"],
+        "chemical_saved_pct": row["chemical_saved_pct"],
+        "water_saved_liters": row["water_saved_liters"],
+        "cost_saved_inr": row["cost_saved_inr"],
+        "estimated_flight_min": row["estimated_flight_min"],
+        "wind_speed_kmh": row["wind_speed_kmh"],
+        "safety_check": row["safety_check"],
+        "spray_polygons": json.loads(row["spray_polygons_json"]),
+        "waypoints": json.loads(row["waypoints_json"]),
+        "approved_by": row["approved_by"],
+        "decision_note": row["decision_note"],
+        "decided_at": row["decided_at"],
+    }
+
+
+def _latest_wind_kmh(conn) -> float:
+    row = conn.execute(
+        "SELECT wind_speed_kmh FROM sensor_readings ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    return float(row["wind_speed_kmh"]) if row else 8.8
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "service": "santrasense-backend", "time": now_iso()}
+
+
+@app.post("/api/demo/reset")
+def reset_demo():
+    seed_database(force=True)
+    return {"status": "reset_complete", "time": now_iso()}
+
+
+@app.get("/api/orchard/zones")
+def get_orchard_zones():
+    conn = get_conn()
+    rows = conn.execute("SELECT * FROM zones ORDER BY zone_id").fetchall()
+    conn.close()
+    return {
+        "orchard_name": ORCHARD_NAME,
+        "center": ORCHARD_CENTER,
+        "total_acres": sum(float(r["area_acres"]) for r in rows),
+        "zones": [_row_to_zone(r) for r in rows],
+    }
+
+
+@app.get("/api/orchard/trees")
+def get_orchard_trees(zone_id: str | None = None):
+    conn = get_conn()
+    if zone_id:
+        rows = conn.execute("SELECT * FROM trees WHERE zone_id = ? ORDER BY tree_id", (zone_id,)).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM trees ORDER BY tree_id").fetchall()
+    conn.close()
+    return {"trees": [dict(r) for r in rows]}
+
+
+@app.get("/api/sensors/latest")
+def get_sensors_latest(limit: int = 16):
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM sensor_readings ORDER BY id DESC LIMIT ?",
+        (max(1, min(limit, 60)),),
+    ).fetchall()
+    conn.close()
+    history = [dict(r) for r in reversed(rows)]
+    latest = history[-1] if history else generate_reading("normal")
+    return {
+        "latest": latest,
+        "wind_safety_limit_kmh": WIND_SAFETY_LIMIT_KMH,
+        "history": history,
+    }
+
+
+@app.post("/api/sensors/simulate")
+def simulate_sensor(payload: SimulateSensorRequest):
+    reading = generate_reading(payload.scenario, payload.zone_id)
+    conn = get_conn()
+    conn.execute(
+        """
+        INSERT INTO sensor_readings (
+            recorded_at, zone_id, moisture_pct, canopy_temp_c,
+            humidity_pct, wind_speed_kmh, scenario
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            reading["recorded_at"],
+            reading["zone_id"],
+            reading["moisture_pct"],
+            reading["canopy_temp_c"],
+            reading["humidity_pct"],
+            reading["wind_speed_kmh"],
+            reading["scenario"],
+        ),
+    )
+
+    if payload.scenario == "drought":
+        conn.execute(
+            "UPDATE zones SET moisture_pct = ?, status = 'watch', health_score = MIN(health_score, 62), dominant_issue = 'Water Stress (Severe)' WHERE zone_id = ?",
+            (reading["moisture_pct"], payload.zone_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO alerts (created_at, zone_id, severity, category, title, message_en, message_mr, message_hi, confidence, status)
+            VALUES (?, ?, 'critical', 'water_stress', ?, ?, ?, ?, 0.93, 'open')
+            """,
+            (
+                now_iso(),
+                payload.zone_id,
+                f"Drought spike in {payload.zone_id} ({reading['moisture_pct']}% moisture)",
+                "Immediate drip irrigation recommended. Do not spray pesticides under high heat stress.",
+                f"झोन {payload.zone_id} मध्ये ओलावा खूप कमी झाला ({reading['moisture_pct']}%). तात्काळ ठिबक सिंचन सुरू करा.",
+                f"ज़ोन {payload.zone_id} में नमी बहुत कम हो गई ({reading['moisture_pct']}%)। तुरंत ड्रिप सिंचाई शुरू करें।",
+            ),
+        )
+    elif payload.scenario == "high_wind":
+        conn.execute(
+            """
+            INSERT INTO alerts (created_at, zone_id, severity, category, title, message_en, message_mr, message_hi, confidence, status)
+            VALUES (?, ?, 'warning', 'safety', ?, ?, ?, ?, 0.99, 'open')
+            """,
+            (
+                now_iso(),
+                payload.zone_id,
+                f"High wind safety lock ({reading['wind_speed_kmh']} km/h)",
+                "Drone spraying automatically locked above 15 km/h to prevent chemical drift.",
+                f"वारा {reading['wind_speed_kmh']} किमी/तास आहे. औषध उडू नये म्हणून ड्रोन फवारणी लॉक केली आहे.",
+                f"हवा {reading['wind_speed_kmh']} किमी/घंटा है। दवा के बहाव को रोकने हेतु ड्रोन छिड़काव लॉक किया गया है।",
+            ),
+        )
+    elif payload.scenario == "pest_risk":
+        conn.execute(
+            """
+            INSERT INTO alerts (created_at, zone_id, severity, category, title, message_en, message_mr, message_hi, confidence, status)
+            VALUES (?, ?, 'warning', 'pest', ?, ?, ?, ?, 0.87, 'open')
+            """,
+            (
+                now_iso(),
+                payload.zone_id,
+                f"High humidity ({reading['humidity_pct']}%) — Psylla / Canker alert",
+                "Favorable conditions for Citrus Psylla and fungal flare-ups. Schedule drone scouting pass.",
+                f"वाढती आर्द्रता ({reading['humidity_pct']}%) — सायला व कॅन्करचा धोका. ड्रोन तपासणी करा.",
+                f"अधिक नमी ({reading['humidity_pct']}%) — साइला और कैंकर का खतरा। ड्रोन निगरानी करें।",
+            ),
+        )
+
+    conn.commit()
+    conn.close()
+    return {"reading": reading, "wind_safety_limit_kmh": WIND_SAFETY_LIMIT_KMH}
+
+
+@app.post("/api/ai/analyze")
+async def analyze_upload(zone_id: str = Form("Z-B2"), file: UploadFile = File(...)):
+    started = time.perf_counter()
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    result = None
+    # Try optional standalone AI microservice (Member 2's YOLOv8 service) first
+    try:
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            resp = await client.post(
+                f"{AI_SERVICE_URL}/predict",
+                files={"file": (file.filename or "upload.jpg", raw_bytes, file.content_type or "image/jpeg")},
+            )
+            if resp.status_code == 200:
+                ai_json = resp.json()
+                annotated_bytes = None
+                if ai_json.get("annotated_image_b64"):
+                    import base64
+
+                    annotated_bytes = base64.b64decode(ai_json["annotated_image_b64"])
+                out_name = f"ai_{int(time.time()*1000)}.jpg"
+                if annotated_bytes:
+                    (ANNOTATED_DIR / out_name).write_bytes(annotated_bytes)
+                    ai_json["annotated_filename"] = out_name
+                    result = ai_json
+    except Exception:
+        result = None
+
+    if result is None:
+        result = analyze_image_bytes(raw_bytes, file.filename or "upload.jpg", ANNOTATED_DIR)
+
+    annotated_url = f"/static/annotated/{result['annotated_filename']}"
+    ts = now_iso()
+    conn = get_conn()
+    conn.execute(
+        """
+        INSERT INTO detections (
+            created_at, zone_id, filename, detected_issue, category, severity,
+            confidence, needs_manual_scouting, harvest_ready, unripe,
+            annotated_image_url, recommendation_en, recommendation_mr, recommendation_hi, model_source
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            ts,
+            zone_id,
+            file.filename or "upload.jpg",
+            result["detected_issue"],
+            result["category"],
+            result["severity"],
+            result["confidence"],
+            1 if result["needs_manual_scouting"] else 0,
+            result["fruit_counts"]["harvest_ready"],
+            result["fruit_counts"]["unripe"],
+            annotated_url,
+            result["recommendation_en"],
+            result["recommendation_mr"],
+            result["recommendation_hi"],
+            result["model_source"],
+        ),
+    )
+
+    new_status = "healthy"
+    new_health = 90
+    if result["severity"] == "high":
+        new_status = "critical"
+        new_health = 39
+    elif result["severity"] == "medium":
+        new_status = "watch"
+        new_health = 66
+
+    conn.execute(
+        """
+        UPDATE zones
+        SET status = ?, health_score = ?, dominant_issue = ?, confidence = ?,
+            recommended_action_en = ?, recommended_action_mr = ?, recommended_action_hi = ?,
+            last_inspected = ?
+        WHERE zone_id = ?
+        """,
+        (
+            new_status,
+            new_health,
+            result["detected_issue"],
+            result["confidence"],
+            result["recommendation_en"],
+            result["recommendation_mr"],
+            result["recommendation_hi"],
+            ts,
+            zone_id,
+        ),
+    )
+
+    if new_status != "healthy":
+        conn.execute(
+            """
+            INSERT INTO alerts (created_at, zone_id, severity, category, title, message_en, message_mr, message_hi, confidence, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')
+            """,
+            (
+                ts,
+                zone_id,
+                "critical" if new_status == "critical" else "warning",
+                result["category"],
+                f"AI detected {result['detected_issue']} in {zone_id}",
+                result["recommendation_en"],
+                result["recommendation_mr"],
+                result["recommendation_hi"],
+                result["confidence"],
+            ),
+        )
+
+    conn.commit()
+    conn.close()
+
+    elapsed_ms = round((time.perf_counter() - started) * 1000)
+    return {
+        "zone_id": zone_id,
+        "detected_issue": result["detected_issue"],
+        "category": result["category"],
+        "severity": result["severity"],
+        "confidence": result["confidence"],
+        "needs_manual_scouting": result["needs_manual_scouting"],
+        "fruit_counts": result["fruit_counts"],
+        "annotated_image_url": annotated_url,
+        "recommendation_en": result["recommendation_en"],
+        "recommendation_mr": result["recommendation_mr"],
+        "recommendation_hi": result["recommendation_hi"],
+        "model_source": result["model_source"],
+        "response_time_ms": elapsed_ms,
+    }
+
+
+@app.get("/api/missions")
+def list_missions():
+    conn = get_conn()
+    rows = conn.execute("SELECT * FROM missions ORDER BY created_at DESC").fetchall()
+    conn.close()
+    return {"missions": [_row_to_mission(r) for r in rows]}
+
+
+@app.post("/api/missions/generate")
+def generate_mission(payload: GenerateMissionRequest):
+    conn = get_conn()
+    all_rows = conn.execute("SELECT * FROM zones ORDER BY zone_id").fetchall()
+    all_zones = [_row_to_zone(r) for r in all_rows]
+    total_acres = sum(z["area_acres"] for z in all_zones)
+
+    if payload.target_zone_ids:
+        targets = [z for z in all_zones if z["zone_id"] in payload.target_zone_ids]
+    else:
+        targets = [z for z in all_zones if z["status"] == "critical"]
+        if not targets:
+            targets = [z for z in all_zones if z["status"] == "watch" and z["confidence"] >= 0.70]
+
+    if not targets:
+        conn.close()
+        raise HTTPException(
+            status_code=400,
+            detail="No critical/high-confidence zones currently require targeted spraying.",
+        )
+
+    wind_kmh = _latest_wind_kmh(conn)
+    plan = build_precision_mission(targets, total_acres, wind_kmh)
+
+    count = conn.execute("SELECT COUNT(*) FROM missions").fetchone()[0] + 1
+    mission_id = f"MSN-2026-{count:03d}"
+    ts = now_iso()
+
+    conn.execute(
+        """
+        INSERT INTO missions (
+            mission_id, created_at, status, target_zones_json,
+            total_orchard_acres, targeted_spray_acres, chemical_saved_pct,
+            water_saved_liters, cost_saved_inr, estimated_flight_min,
+            wind_speed_kmh, safety_check, spray_polygons_json, waypoints_json
+        ) VALUES (?, ?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            mission_id,
+            ts,
+            json.dumps(plan["target_zones"]),
+            plan["total_orchard_acres"],
+            plan["targeted_spray_acres"],
+            plan["chemical_saved_pct"],
+            plan["water_saved_liters"],
+            plan["cost_saved_inr"],
+            plan["estimated_flight_min"],
+            plan["wind_speed_kmh"],
+            plan["safety_check"],
+            json.dumps(plan["spray_polygons"]),
+            json.dumps(plan["waypoints"]),
+        ),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM missions WHERE mission_id = ?", (mission_id,)).fetchone()
+    conn.close()
+    return _row_to_mission(row)
+
+
+@app.post("/api/missions/{mission_id}/approve")
+def approve_mission(mission_id: str, payload: ApproveMissionRequest):
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM missions WHERE mission_id = ?", (mission_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Mission not found.")
+
+    wind_kmh = _latest_wind_kmh(conn)
+    if payload.decision == "approve" and wind_kmh > WIND_SAFETY_LIMIT_KMH:
+        conn.close()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Safety Lock: Wind speed is {wind_kmh} km/h (limit {WIND_SAFETY_LIMIT_KMH} km/h). Reschedule spray to avoid chemical drift.",
+        )
+
+    status_map = {
+        "approve": "approved_dispatched",
+        "reject": "rejected",
+        "rescout": "manual_scouting_requested",
+    }
+    new_status = status_map[payload.decision]
+    ts = now_iso()
+    conn.execute(
+        """
+        UPDATE missions
+        SET status = ?, approved_by = ?, decision_note = ?, decided_at = ?,
+            wind_speed_kmh = ?, safety_check = ?
+        WHERE mission_id = ?
+        """,
+        (
+            new_status,
+            payload.approved_by,
+            payload.note or f"Operator chose: {payload.decision}",
+            ts,
+            wind_kmh,
+            "PASS" if wind_kmh <= WIND_SAFETY_LIMIT_KMH else "BLOCKED_HIGH_WIND",
+            mission_id,
+        ),
+    )
+    conn.commit()
+    updated = conn.execute("SELECT * FROM missions WHERE mission_id = ?", (mission_id,)).fetchone()
+    conn.close()
+    return _row_to_mission(updated)
+
+
+@app.get("/api/alerts")
+def get_alerts(limit: int = 12):
+    conn = get_conn()
+    rows = conn.execute("SELECT * FROM alerts ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    conn.close()
+    return {"alerts": [dict(r) for r in rows]}
+
+
+@app.get("/api/metrics/summary")
+def get_metrics_summary():
+    conn = get_conn()
+    zones = conn.execute("SELECT * FROM zones").fetchall()
+    trees = conn.execute("SELECT ripe_count, unripe_count, status FROM trees").fetchall()
+    open_alerts = conn.execute("SELECT COUNT(*) FROM alerts WHERE status = 'open'").fetchone()[0]
+    pending_missions = conn.execute("SELECT COUNT(*) FROM missions WHERE status = 'pending_approval'").fetchone()[0]
+    last_mission = conn.execute("SELECT * FROM missions ORDER BY created_at DESC LIMIT 1").fetchone()
+    wind = _latest_wind_kmh(conn)
+    conn.close()
+
+    total_acres = sum(float(z["area_acres"]) for z in zones)
+    critical_zones = sum(1 for z in zones if z["status"] == "critical")
+    watch_zones = sum(1 for z in zones if z["status"] == "watch")
+    avg_health = round(sum(int(z["health_score"]) for z in zones) / max(len(zones), 1), 1)
+    total_ripe = sum(int(t["ripe_count"]) for t in trees)
+    total_unripe = sum(int(t["unripe_count"]) for t in trees)
+    ripe_ratio = round(total_ripe / max(total_ripe + total_unripe, 1) * 100, 1)
+
+    return {
+        "total_acres": total_acres,
+        "total_zones": len(zones),
+        "critical_zones": critical_zones,
+        "watch_zones": watch_zones,
+        "avg_health_score": avg_health,
+        "open_alerts": open_alerts,
+        "pending_missions": pending_missions,
+        "sample_ripe_fruits": total_ripe,
+        "sample_unripe_fruits": total_unripe,
+        "harvest_ready_pct": ripe_ratio,
+        "current_wind_kmh": wind,
+        "wind_safe_to_spray": wind <= WIND_SAFETY_LIMIT_KMH,
+        "projected_chemical_saved_pct": float(last_mission["chemical_saved_pct"]) if last_mission else 78.0,
+        "projected_water_saved_l": int(last_mission["water_saved_liters"]) if last_mission else 3559,
+        "projected_cost_saved_inr": int(last_mission["cost_saved_inr"]) if last_mission else 15770,
+        "scouting_time_reduction_pct": 85.0,
+        "area_coverage_acres_per_hr": 18.0,
+    }

@@ -191,7 +191,7 @@ def seed_database(force: bool = False) -> None:
         return
 
     if force:
-        for table in ("trees", "zones", "sensor_readings", "alerts", "detections", "missions"):
+        for table in ("trees", "zones", "sensor_readings", "alerts", "detections", "daily_checks", "missions"):
             cur.execute(f"DELETE FROM {table}")
 
     ts = now_iso()
@@ -318,6 +318,63 @@ def seed_database(force: bool = False) -> None:
         """,
         starter_alerts,
     )
+
+    # Seed 7 days of daily plant monitoring history for trend chart & farmer streak
+    daily_seed = [
+        (6, "Z-A1", "green", "none", "moist", 91, "healthy", "Healthy Citrus Canopy",
+         "Maintain neem oil preventive mist every 15–20 days.",
+         "दर १५-२० दिवसांनी निंबोळी तेलाची प्रतिबंधक फवारणी सुरू ठेवा.",
+         "हर 15-20 दिन में नीम तेल का निवारक छिड़काव जारी रखें।", "Morning dew looks normal"),
+        (5, "Z-B1", "green", "none", "normal", 88, "healthy", "Healthy Citrus Canopy",
+         "Keep dry grass mulching around basin to retain moisture.",
+         "ओलावा टिकवण्यासाठी आळ्यात कोरड्या गवताचे आच्छादन ठेवा.",
+         "नमी बनाए रखने के लिए सूखी घास की मल्चिंग रखें।", "New flush appearing"),
+        (4, "Z-A2", "yellow", "low", "dry", 69, "watch", "Nutrient Chlorosis / Early Stress",
+         "Increase drip cycle & apply Jeevamrut / Vermiwash organic tonic.",
+         "ठिबक सिंचन वाढवा व जीवामृत / व्हर्मीवॉश द्या.",
+         "ड्रिप सिंचाई बढ़ाएं और जीवामृत / वर्मीवॉश दें।", "Top leaves slightly pale"),
+        (3, "Z-C1", "spotted", "low", "normal", 71, "watch", "Citrus Leaf Miner (Suspected)",
+         "Check underside of curled leaves and apply 4 ml/L neem oil in evening.",
+         "गुंडाळलेल्या पानांची खालची बाजू तपासून निंबोळी तेल फवारा.",
+         "मुड़ी हुई पत्तियों की जांच कर शाम को नीम तेल छिड़कें।", "2 young shoots curled"),
+        (2, "Z-B2", "spotted", "medium", "normal", 56, "watch", "Citrus Canker (Early)",
+         "Prune spotted twigs & start NSKE 5% + Pseudomonas fluorescens bio-spray.",
+         "डागाळलेल्या फांद्या छाटून NSKE ५% व जैविक फवारणी सुरू करा.",
+         "धब्बेदार टहनियां काटकर NSKE 5% व जैविक स्प्रे शुरू करें।", "Brown corky spots noticed"),
+        (1, "Z-B2", "spotted", "high", "moist", 43, "critical", "Citrus Canker",
+         "Avoid working in wet canopy; approve low-drift targeted spray in Zone B2.",
+         "ओल्या झाडांमध्ये काम टाळा; झोन B2 मध्येच लक्षित फवारणी मंजूर करा.",
+         "गीले पौधों में काम न करें; ज़ोन B2 में लक्षित स्प्रे मंजूर करें।", "Spots increased after humidity"),
+        (0, "Z-A1", "green", "none", "moist", 92, "healthy", "Healthy Citrus Canopy",
+         "Good harvest maturity! Keep yellow sticky traps active.",
+         "काढणीची स्थिती चांगली! पिवळे चिकट सापळे सुरू ठेवा.",
+         "फसल की स्थिति अच्छी! पीले चिपचिपे ट्रैप लगे रहने दें।", "Today's morning walk check"),
+    ]
+    for days_ago, zid, leaf, drop, soil, score, status, issue, tip_en, tip_mr, tip_hi, note in daily_seed:
+        dt = base_dt - timedelta(days=days_ago)
+        cur.execute(
+            """
+            INSERT INTO daily_checks (
+                check_date, recorded_at, zone_id, leaf_condition, fruit_drop, soil_feel,
+                health_score, status, suggested_issue, organic_tip_en, organic_tip_mr, organic_tip_hi, note
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                dt.strftime("%Y-%m-%d"),
+                dt.strftime("%H:%M:%S"),
+                zid,
+                leaf,
+                drop,
+                soil,
+                score,
+                status,
+                issue,
+                tip_en,
+                tip_mr,
+                tip_hi,
+                note,
+            ),
+        )
 
     conn.commit()
     conn.close()

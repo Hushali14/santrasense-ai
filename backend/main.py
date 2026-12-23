@@ -15,9 +15,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from cv_analyzer import analyze_image_bytes
+from cv_analyzer import (
+    ORGANIC_CATALOG,
+    SAFETY_DISCLAIMER_EN,
+    SAFETY_DISCLAIMER_HI,
+    SAFETY_DISCLAIMER_MR,
+    analyze_image_bytes,
+    enrich_with_organic_care,
+)
 from database import get_conn, init_db
-from seed_data import ORCHARD_CENTER, ORCHARD_NAME, now_iso, seed_database
+from seed_data import IST, ORCHARD_CENTER, ORCHARD_NAME, now_iso, seed_database
+from datetime import datetime
 from sensor_sim import generate_reading
 from spray_engine import WIND_SAFETY_LIMIT_KMH, build_precision_mission
 
@@ -64,6 +72,14 @@ class GenerateMissionRequest(BaseModel):
 class ApproveMissionRequest(BaseModel):
     approved_by: str = "Orchard Owner / Operator"
     decision: Literal["approve", "reject", "rescout"]
+    note: str = ""
+
+
+class DailyCheckRequest(BaseModel):
+    zone_id: str = "Z-B2"
+    leaf_condition: Literal["green", "yellow", "spotted"]
+    fruit_drop: Literal["none", "low", "medium", "high"]
+    soil_feel: Literal["moist", "normal", "dry"]
     note: str = ""
 
 
@@ -281,6 +297,8 @@ async def analyze_upload(zone_id: str = Form("Z-B2"), file: UploadFile = File(..
 
     if result is None:
         result = analyze_image_bytes(raw_bytes, file.filename or "upload.jpg", ANNOTATED_DIR)
+    else:
+        result = enrich_with_organic_care(result["detected_issue"], result)
 
     annotated_url = f"/static/annotated/{result['annotated_filename']}"
     ts = now_iso()
@@ -288,10 +306,11 @@ async def analyze_upload(zone_id: str = Form("Z-B2"), file: UploadFile = File(..
     conn.execute(
         """
         INSERT INTO detections (
-            created_at, zone_id, filename, detected_issue, category, severity,
+            created_at, zone_id, filename, detected_issue, category, stage, severity,
             confidence, needs_manual_scouting, harvest_ready, unripe,
-            annotated_image_url, recommendation_en, recommendation_mr, recommendation_hi, model_source
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            annotated_image_url, recommendation_en, recommendation_mr, recommendation_hi,
+            organic_json, model_source
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             ts,
@@ -299,6 +318,7 @@ async def analyze_upload(zone_id: str = Form("Z-B2"), file: UploadFile = File(..
             file.filename or "upload.jpg",
             result["detected_issue"],
             result["category"],
+            result.get("stage", "early_care"),
             result["severity"],
             result["confidence"],
             1 if result["needs_manual_scouting"] else 0,
@@ -308,6 +328,7 @@ async def analyze_upload(zone_id: str = Form("Z-B2"), file: UploadFile = File(..
             result["recommendation_en"],
             result["recommendation_mr"],
             result["recommendation_hi"],
+            json.dumps(result.get("organic_treatments", [])),
             result["model_source"],
         ),
     )
@@ -369,6 +390,7 @@ async def analyze_upload(zone_id: str = Form("Z-B2"), file: UploadFile = File(..
         "zone_id": zone_id,
         "detected_issue": result["detected_issue"],
         "category": result["category"],
+        "stage": result.get("stage", "early_care"),
         "severity": result["severity"],
         "confidence": result["confidence"],
         "needs_manual_scouting": result["needs_manual_scouting"],
@@ -377,6 +399,13 @@ async def analyze_upload(zone_id: str = Form("Z-B2"), file: UploadFile = File(..
         "recommendation_en": result["recommendation_en"],
         "recommendation_mr": result["recommendation_mr"],
         "recommendation_hi": result["recommendation_hi"],
+        "early_care_en": result.get("early_care_en", ""),
+        "early_care_mr": result.get("early_care_mr", ""),
+        "early_care_hi": result.get("early_care_hi", ""),
+        "organic_treatments": result.get("organic_treatments", []),
+        "safety_disclaimer_en": result.get("safety_disclaimer_en", SAFETY_DISCLAIMER_EN),
+        "safety_disclaimer_mr": result.get("safety_disclaimer_mr", SAFETY_DISCLAIMER_MR),
+        "safety_disclaimer_hi": result.get("safety_disclaimer_hi", SAFETY_DISCLAIMER_HI),
         "model_source": result["model_source"],
         "response_time_ms": elapsed_ms,
     }
@@ -540,4 +569,186 @@ def get_metrics_summary():
         "projected_cost_saved_inr": int(last_mission["cost_saved_inr"]) if last_mission else 15770,
         "scouting_time_reduction_pct": 85.0,
         "area_coverage_acres_per_hr": 18.0,
+    }
+
+
+@app.get("/api/organic/guide")
+def get_organic_guide():
+    items = []
+    for name, info in ORGANIC_CATALOG.items():
+        items.append(
+            {
+                "issue": name,
+                "category": info["category"],
+                "stage": info["stage"],
+                "severity": info["severity"],
+                "rec_en": info["rec_en"],
+                "rec_mr": info["rec_mr"],
+                "rec_hi": info["rec_hi"],
+                "early_care_en": info["early_care_en"],
+                "early_care_mr": info["early_care_mr"],
+                "early_care_hi": info["early_care_hi"],
+                "organic_treatments": info["organic_treatments"],
+            }
+        )
+    return {
+        "disclaimer_en": SAFETY_DISCLAIMER_EN,
+        "disclaimer_mr": SAFETY_DISCLAIMER_MR,
+        "disclaimer_hi": SAFETY_DISCLAIMER_HI,
+        "items": items,
+    }
+
+
+@app.get("/api/monitoring/daily")
+def get_daily_checks(zone_id: str | None = None, limit: int = 30):
+    conn = get_conn()
+    if zone_id:
+        rows = conn.execute(
+            "SELECT * FROM daily_checks WHERE zone_id = ? ORDER BY id DESC LIMIT ?",
+            (zone_id, max(1, min(limit, 90))),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM daily_checks ORDER BY id DESC LIMIT ?",
+            (max(1, min(limit, 90)),),
+        ).fetchall()
+    conn.close()
+    checks = [dict(r) for r in rows]
+    today_str = datetime.now(IST).strftime("%Y-%m-%d")
+    today_count = sum(1 for c in checks if c["check_date"] == today_str)
+    distinct_days = len({c["check_date"] for c in checks})
+    return {
+        "today_checks": today_count,
+        "streak_days": distinct_days,
+        "checks": checks,
+    }
+
+
+@app.post("/api/monitoring/daily")
+def create_daily_check(payload: DailyCheckRequest):
+    score = 92
+    if payload.leaf_condition == "yellow":
+        score -= 22
+    elif payload.leaf_condition == "spotted":
+        score -= 36
+    if payload.fruit_drop == "low":
+        score -= 6
+    elif payload.fruit_drop == "medium":
+        score -= 14
+    elif payload.fruit_drop == "high":
+        score -= 24
+    if payload.soil_feel == "dry":
+        score -= 14
+    elif payload.soil_feel == "normal":
+        score -= 3
+    score = max(25, min(98, score))
+
+    if score >= 78:
+        status = "healthy"
+        issue = "Healthy Citrus Canopy"
+    elif score >= 52:
+        status = "watch"
+        issue = (
+            "Citrus Canker (Early)"
+            if payload.leaf_condition == "spotted"
+            else "Nutrient Chlorosis / Early Stress"
+        )
+    else:
+        status = "critical"
+        issue = "Citrus Canker" if payload.leaf_condition == "spotted" else "Phytophthora Gummosis / Root Rot Risk"
+
+    profile = ORGANIC_CATALOG[issue]
+    first_tx = profile["organic_treatments"][0]
+    tip_en = f"{first_tx['name']} ({first_tx['dosage']}). {first_tx['steps_en']}"
+    tip_mr = f"{first_tx['name']} ({first_tx['dosage']}). {first_tx['steps_mr']}"
+    tip_hi = f"{first_tx['name']} ({first_tx['dosage']}). {first_tx['steps_hi']}"
+
+    dt = datetime.now(IST)
+    check_date = dt.strftime("%Y-%m-%d")
+    rec_time = dt.strftime("%H:%M:%S")
+    conn = get_conn()
+    cur = conn.execute(
+        """
+        INSERT INTO daily_checks (
+            check_date, recorded_at, zone_id, leaf_condition, fruit_drop, soil_feel,
+            health_score, status, suggested_issue, organic_tip_en, organic_tip_mr, organic_tip_hi, note
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            check_date,
+            rec_time,
+            payload.zone_id,
+            payload.leaf_condition,
+            payload.fruit_drop,
+            payload.soil_feel,
+            score,
+            status,
+            issue,
+            tip_en,
+            tip_mr,
+            tip_hi,
+            payload.note.strip(),
+        ),
+    )
+    new_id = cur.lastrowid
+
+    conn.execute(
+        "UPDATE zones SET status = ?, health_score = ?, dominant_issue = ?, last_inspected = ? WHERE zone_id = ?",
+        (status, score, issue, dt.strftime("%Y-%m-%d %H:%M:%S"), payload.zone_id),
+    )
+
+    if status in ("watch", "critical"):
+        conn.execute(
+            """
+            INSERT INTO alerts (created_at, zone_id, severity, category, title, message_en, message_mr, message_hi, confidence, status)
+            VALUES (?, ?, ?, 'daily_check', ?, ?, ?, ?, 0.85, 'open')
+            """,
+            (
+                dt.strftime("%Y-%m-%d %H:%M:%S"),
+                payload.zone_id,
+                "critical" if status == "critical" else "warning",
+                f"Daily check flagged {issue} in {payload.zone_id}",
+                tip_en,
+                tip_mr,
+                tip_hi,
+            ),
+        )
+
+    conn.commit()
+    row = conn.execute("SELECT * FROM daily_checks WHERE id = ?", (new_id,)).fetchone()
+    conn.close()
+    return {
+        "check": dict(row),
+        "organic_treatments": profile["organic_treatments"],
+        "early_care_en": profile["early_care_en"],
+        "early_care_mr": profile["early_care_mr"],
+        "early_care_hi": profile["early_care_hi"],
+    }
+
+
+@app.get("/api/monitoring/realtime")
+def get_realtime_status():
+    conn = get_conn()
+    sensor_row = conn.execute("SELECT * FROM sensor_readings ORDER BY id DESC LIMIT 1").fetchone()
+    today_str = datetime.now(IST).strftime("%Y-%m-%d")
+    today_checks = conn.execute(
+        "SELECT COUNT(*) FROM daily_checks WHERE check_date = ?", (today_str,)
+    ).fetchone()[0]
+    streak_days = conn.execute("SELECT COUNT(DISTINCT check_date) FROM daily_checks").fetchone()[0]
+    open_alerts = conn.execute("SELECT COUNT(*) FROM alerts WHERE status = 'open'").fetchone()[0]
+    critical_zones = conn.execute("SELECT COUNT(*) FROM zones WHERE status = 'critical'").fetchone()[0]
+    recent_scans = conn.execute("SELECT COUNT(*) FROM detections").fetchone()[0]
+    conn.close()
+
+    wind = float(sensor_row["wind_speed_kmh"]) if sensor_row else 8.8
+    return {
+        "updated_at": now_iso(),
+        "sensor": dict(sensor_row) if sensor_row else generate_reading("normal"),
+        "wind_safe_to_spray": wind <= WIND_SAFETY_LIMIT_KMH,
+        "wind_safety_limit_kmh": WIND_SAFETY_LIMIT_KMH,
+        "today_checks": int(today_checks),
+        "streak_days": int(streak_days),
+        "open_alerts": int(open_alerts),
+        "critical_zones": int(critical_zones),
+        "total_ai_scans": int(recent_scans),
     }

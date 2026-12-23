@@ -38,6 +38,7 @@ export default function App() {
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [metrics, setMetrics] = useState<MetricsSummary | null>(null);
   const [connError, setConnError] = useState("");
+  const [lastLiveTick, setLastLiveTick] = useState<string>("");
 
   const t = UI_TEXT[lang];
 
@@ -72,6 +73,16 @@ export default function App() {
 
   useEffect(() => {
     loadAll();
+    const timer = window.setInterval(async () => {
+      try {
+        const rt = await api.getRealtime();
+        setLastLiveTick(rt.updated_at.slice(11));
+        setSensorLatest(rt.sensor);
+      } catch {
+        // silent poll retry
+      }
+    }, 8000);
+    return () => window.clearInterval(timer);
   }, [loadAll]);
 
   const handleSimulate = async (scenario: "normal" | "drought" | "high_wind" | "pest_risk") => {
@@ -141,12 +152,18 @@ export default function App() {
             </button>
           </nav>
 
-          <button
-            onClick={handleReset}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-700 hover:bg-emerald-900 text-xs font-medium text-emerald-100 transition"
-          >
-            <RotateCcw className="w-3.5 h-3.5" /> Reset Demo
-          </button>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-[10px] font-bold text-emerald-100">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              {t.liveLabel} {lastLiveTick || "SYNC"}
+            </span>
+            <button
+              onClick={handleReset}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-700 hover:bg-emerald-900 text-xs font-medium text-emerald-100 transition"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Reset Demo
+            </button>
+          </div>
         </div>
       </header>
 
@@ -326,6 +343,7 @@ export default function App() {
             windKmh={metrics?.current_wind_kmh ?? 8.5}
             windLimit={windLimit}
             onDecide={handleDecideMission}
+            onRefreshAll={loadAll}
           />
         )}
 

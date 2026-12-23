@@ -84,6 +84,7 @@ def init_db() -> None:
             filename TEXT NOT NULL,
             detected_issue TEXT NOT NULL,
             category TEXT NOT NULL,
+            stage TEXT NOT NULL DEFAULT 'early_care',
             severity TEXT NOT NULL,
             confidence REAL NOT NULL,
             needs_manual_scouting INTEGER NOT NULL,
@@ -93,7 +94,25 @@ def init_db() -> None:
             recommendation_en TEXT NOT NULL,
             recommendation_mr TEXT NOT NULL,
             recommendation_hi TEXT NOT NULL,
+            organic_json TEXT NOT NULL DEFAULT '[]',
             model_source TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS daily_checks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            check_date TEXT NOT NULL,
+            recorded_at TEXT NOT NULL,
+            zone_id TEXT NOT NULL,
+            leaf_condition TEXT NOT NULL,
+            fruit_drop TEXT NOT NULL,
+            soil_feel TEXT NOT NULL,
+            health_score INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            suggested_issue TEXT NOT NULL,
+            organic_tip_en TEXT NOT NULL,
+            organic_tip_mr TEXT NOT NULL,
+            organic_tip_hi TEXT NOT NULL,
+            note TEXT DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS missions (
@@ -117,5 +136,14 @@ def init_db() -> None:
         );
         """
     )
+    # Safe additive migrations for older local SQLite files
+    existing_cols = {
+        row["name"] for row in cur.execute("PRAGMA table_info(detections)").fetchall()
+    }
+    if "stage" not in existing_cols:
+        cur.execute("ALTER TABLE detections ADD COLUMN stage TEXT NOT NULL DEFAULT 'early_care'")
+    if "organic_json" not in existing_cols:
+        cur.execute("ALTER TABLE detections ADD COLUMN organic_json TEXT NOT NULL DEFAULT '[]'")
+
     conn.commit()
     conn.close()

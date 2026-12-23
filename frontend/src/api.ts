@@ -1,8 +1,12 @@
 import type {
   AlertItem,
   AnalysisResult,
+  DailyCheck,
+  DailyCheckResponse,
   MetricsSummary,
   Mission,
+  OrganicGuideItem,
+  RealtimeStatus,
   SensorReading,
   TreeNode,
   Zone,
@@ -67,6 +71,30 @@ export const api = {
     }),
   getAlerts: () => request<{ alerts: AlertItem[] }>("/api/alerts"),
   getMetrics: () => request<MetricsSummary>("/api/metrics/summary"),
+  getOrganicGuide: () =>
+    request<{
+      disclaimer_en: string;
+      disclaimer_mr: string;
+      disclaimer_hi: string;
+      items: OrganicGuideItem[];
+    }>("/api/organic/guide"),
+  getDailyChecks: (zoneId?: string) =>
+    request<{ today_checks: number; streak_days: number; checks: DailyCheck[] }>(
+      zoneId ? `/api/monitoring/daily?zone_id=${encodeURIComponent(zoneId)}` : "/api/monitoring/daily"
+    ),
+  submitDailyCheck: (payload: {
+    zone_id: string;
+    leaf_condition: "green" | "yellow" | "spotted";
+    fruit_drop: "none" | "low" | "medium" | "high";
+    soil_feel: "moist" | "normal" | "dry";
+    note?: string;
+  }) =>
+    request<DailyCheckResponse>("/api/monitoring/daily", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  getRealtime: () => request<RealtimeStatus>("/api/monitoring/realtime"),
   resetDemo: () => request<{ status: string }>("/api/demo/reset", { method: "POST" }),
 };
 

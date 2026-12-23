@@ -15,6 +15,7 @@ dist/
 # Generated runtime files
 backend/static/annotated/*
 !backend/static/annotated/.gitkeep
+ai-service/tmp_out/
 ai-service/models/*.pt
 .env
 .env.local

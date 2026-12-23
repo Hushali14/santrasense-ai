@@ -1,5 +1,15 @@
 export type Lang = "en" | "mr" | "hi";
 
+export interface OrganicTreatment {
+  name: string;
+  type: "Organic" | "Bio-Control" | "Cultural" | "Mineral" | string;
+  dosage: string;
+  timing: string;
+  steps_en: string;
+  steps_mr: string;
+  steps_hi: string;
+}
+
 export interface Zone {
   zone_id: string;
   name: string;
@@ -63,6 +73,7 @@ export interface AnalysisResult {
   zone_id: string;
   detected_issue: string;
   category: string;
+  stage?: "preventive" | "early_care" | "moderate" | "urgent" | string;
   severity: "low" | "medium" | "high";
   confidence: number;
   needs_manual_scouting: boolean;
@@ -74,8 +85,66 @@ export interface AnalysisResult {
   recommendation_en: string;
   recommendation_mr: string;
   recommendation_hi: string;
+  early_care_en?: string;
+  early_care_mr?: string;
+  early_care_hi?: string;
+  organic_treatments?: OrganicTreatment[];
+  safety_disclaimer_en?: string;
+  safety_disclaimer_mr?: string;
+  safety_disclaimer_hi?: string;
   model_source: string;
   response_time_ms: number;
+}
+
+export interface OrganicGuideItem {
+  issue: string;
+  category: string;
+  stage: string;
+  severity: string;
+  rec_en: string;
+  rec_mr: string;
+  rec_hi: string;
+  early_care_en: string;
+  early_care_mr: string;
+  early_care_hi: string;
+  organic_treatments: OrganicTreatment[];
+}
+
+export interface DailyCheck {
+  id: number;
+  check_date: string;
+  recorded_at: string;
+  zone_id: string;
+  leaf_condition: "green" | "yellow" | "spotted";
+  fruit_drop: "none" | "low" | "medium" | "high";
+  soil_feel: "moist" | "normal" | "dry";
+  health_score: number;
+  status: "healthy" | "watch" | "critical";
+  suggested_issue: string;
+  organic_tip_en: string;
+  organic_tip_mr: string;
+  organic_tip_hi: string;
+  note: string;
+}
+
+export interface DailyCheckResponse {
+  check: DailyCheck;
+  organic_treatments: OrganicTreatment[];
+  early_care_en: string;
+  early_care_mr: string;
+  early_care_hi: string;
+}
+
+export interface RealtimeStatus {
+  updated_at: string;
+  sensor: SensorReading;
+  wind_safe_to_spray: boolean;
+  wind_safety_limit_kmh: number;
+  today_checks: number;
+  streak_days: number;
+  open_alerts: number;
+  critical_zones: number;
+  total_ai_scans: number;
 }
 
 export interface Mission {

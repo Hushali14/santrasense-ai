@@ -67,6 +67,54 @@ jobs:
           npx cap sync android
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
 
+      - name: Patch Android permissions, WebView mic/camera & theme
+        run: node scripts/patch-android.mjs
+
+      - name: Generate SantraSense orange launcher icons from SVG
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq librsvg2-bin > /dev/null
+          SVG="public/icon.svg"
+          declare -A SIZES=(
+            ["mipmap-mdpi"]=48
+            ["mipmap-hdpi"]=72
+            ["mipmap-xhdpi"]=96
+            ["mipmap-xxhdpi"]=144
+            ["mipmap-xxxhdpi"]=192
+          )
+          for DIR in "${!SIZES[@]}"; do
+            SZ="${SIZES[$DIR]}"
+            TARGET="android/app/src/main/res/$DIR"
+            mkdir -p "$TARGET"
+            rsvg-convert -w "$SZ" -h "$SZ" "$SVG" -o "$TARGET/ic_launcher.png"
+            rsvg-convert -w "$SZ" -h "$SZ" "$SVG" -o "$TARGET/ic_launcher_round.png"
+            FG_SZ=$((SZ * 2))
+            rsvg-convert -w "$FG_SZ" -h "$FG_SZ" "$SVG" -o "$TARGET/ic_launcher_foreground.png"
+          done
+          echo "Generated SantraSense orange launcher icons for all densities."
+
+      - name: Configure consistent signing keystore (if secret provided)
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/santrasense.jks
+            node -e '
+              const fs = require("fs");
+              const gradle = `\nandroid {\n    signingConfigs {\n        santrasense {\n            storeFile file("santrasense.jks")\n            storePassword "${process.env.ANDROID_KEYSTORE_PASSWORD}"\n            keyAlias "${process.env.ANDROID_KEY_ALIAS}"\n            keyPassword "${process.env.ANDROID_KEY_PASSWORD || process.env.ANDROID_KEYSTORE_PASSWORD}"\n        }\n    }\n    buildTypes {\n        debug {\n            signingConfig signingConfigs.santrasense\n        }\n    }\n}\n`;
+              fs.appendFileSync("android/app/build.gradle", gradle);
+            '
+            echo "Applied consistent signing keystore from GitHub Secrets."
+          else
+            echo "NOTE: Signing secrets not configured; using ephemeral debug keystore."
+            echo "Future APK updates may require uninstalling the previous copy first."
+          fi
+
       - name: Build Debug APK
         working-directory: frontend/android
         run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon

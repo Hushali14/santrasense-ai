@@ -1,14 +1,19 @@
 import type {
   AlertItem,
   AnalysisResult,
+  AuthorizedWorker,
+  CameraEvent,
   DailyCheck,
   DailyCheckResponse,
   MetricsSummary,
   Mission,
+  OrchardDevice,
   OrganicGuideItem,
   RealtimeStatus,
   SensorReading,
   TreeNode,
+  VoiceCommandLog,
+  VoiceCommandResponse,
   Zone,
 } from "./types";
 
@@ -95,6 +100,55 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getRealtime: () => request<RealtimeStatus>("/api/monitoring/realtime"),
+  getDevices: () => request<{ devices: OrchardDevice[]; logs: VoiceCommandLog[] }>("/api/devices/status"),
+  toggleDevice: (deviceId: string, status?: "ON" | "OFF") =>
+    request<{ device: OrchardDevice }>(`/api/devices/${encodeURIComponent(deviceId)}/toggle`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: status ?? null, updated_by: "manual_ui" }),
+    }),
+  sendVoiceCommand: (transcript: string, lang: "en" | "hi" | "mr") =>
+    request<VoiceCommandResponse>("/api/voice/command", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ transcript, lang }),
+    }),
+  getWorkers: () => request<{ workers: AuthorizedWorker[]; events: CameraEvent[] }>("/api/security/workers"),
+  addWorker: (payload: {
+    name: string;
+    role: string;
+    zone_access: string;
+    phone?: string;
+    file: File;
+  }) => {
+    const form = new FormData();
+    form.append("name", payload.name);
+    form.append("role", payload.role);
+    form.append("zone_access", payload.zone_access);
+    form.append("phone", payload.phone ?? "");
+    form.append("file", payload.file);
+    return request<{ worker: AuthorizedWorker; engine: string }>("/api/security/workers", {
+      method: "POST",
+      body: form,
+    });
+  },
+  toggleWorker: (workerId: string) =>
+    request<{ worker: AuthorizedWorker }>(`/api/security/workers/${encodeURIComponent(workerId)}/toggle`, {
+      method: "PATCH",
+    }),
+  deleteWorker: (workerId: string) =>
+    request<{ status: string }>(`/api/security/workers/${encodeURIComponent(workerId)}`, {
+      method: "DELETE",
+    }),
+  analyzeCameraFrame: (zoneId: string, file: File) => {
+    const form = new FormData();
+    form.append("zone_id", zoneId);
+    form.append("file", file);
+    return request<{ event: CameraEvent; engine: string; notification_suppressed: boolean }>(
+      "/api/security/camera/analyze",
+      { method: "POST", body: form }
+    );
+  },
   resetDemo: () => request<{ status: string }>("/api/demo/reset", { method: "POST" }),
 };
 

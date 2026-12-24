@@ -10,6 +10,7 @@ import {
   ShieldAlert,
   Droplets,
   Gauge,
+  Mic,
 } from "lucide-react";
 import { api } from "./api";
 import { UI_TEXT } from "./i18n/translations";
@@ -20,8 +21,10 @@ import { SensorPanel } from "./components/dashboard/SensorPanel";
 import { MissionQueue } from "./components/dashboard/MissionQueue";
 import { FarmerMobileView } from "./components/farmer/FarmerMobileView";
 import { RoiCalculator } from "./components/farmer/RoiCalculator";
+import { VoiceControlPanel } from "./components/smart/VoiceControlPanel";
+import { AuthorizedWorkersPanel } from "./components/smart/AuthorizedWorkersPanel";
 
-type Tab = "command" | "farmer" | "roi";
+type Tab = "command" | "farmer" | "smart" | "roi";
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("command");
@@ -141,6 +144,14 @@ export default function App() {
               }`}
             >
               <Smartphone className="w-3.5 h-3.5" /> {t.tabFarmer}
+            </button>
+            <button
+              onClick={() => setTab("smart")}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition ${
+                tab === "smart" ? "bg-white text-orchard-950 shadow-sm" : "text-emerald-100 hover:bg-white/10"
+              }`}
+            >
+              <Mic className="w-3.5 h-3.5" /> {t.tabSmart}
             </button>
             <button
               onClick={() => setTab("roi")}
@@ -345,6 +356,13 @@ export default function App() {
             onDecide={handleDecideMission}
             onRefreshAll={loadAll}
           />
+        )}
+
+        {tab === "smart" && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+            <VoiceControlPanel lang={lang} onChangeLang={setLang} onStateChange={loadAll} />
+            <AuthorizedWorkersPanel lang={lang} zones={zones} onRefreshAll={loadAll} />
+          </div>
         )}
 
         {tab === "roi" && <RoiCalculator />}

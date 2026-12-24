@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   Flame,
   Info,
+  Mic,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -25,6 +26,7 @@ import {
 } from "recharts";
 import { api, assetUrl } from "../../api";
 import { UI_TEXT } from "../../i18n/translations";
+import { VoiceControlPanel } from "../smart/VoiceControlPanel";
 import type {
   AnalysisResult,
   DailyCheck,
@@ -36,7 +38,7 @@ import type {
   Zone,
 } from "../../types";
 
-type FarmerSubTab = "home" | "scan" | "daily" | "organic";
+type FarmerSubTab = "home" | "scan" | "voice" | "daily" | "organic";
 
 interface Props {
   lang: Lang;
@@ -631,6 +633,10 @@ export function FarmerMobileView({
             </div>
           )}
 
+          {subTab === "voice" && (
+            <VoiceControlPanel lang={lang} compact onStateChange={onRefreshAll} />
+          )}
+
           {subTab === "organic" && (
             <div className="space-y-2.5">
               <div className="bg-emerald-900 text-white rounded-2xl p-3.5">
@@ -691,10 +697,11 @@ export function FarmerMobileView({
         </div>
 
         {/* Android-style Bottom Navigation */}
-        <nav className="bg-white border-t border-slate-200 grid grid-cols-4 px-1 py-1.5">
+        <nav className="bg-white border-t border-slate-200 grid grid-cols-5 px-1 py-1.5">
           {([
             ["home", t.navHome, Home],
             ["scan", t.navScan, Camera],
+            ["voice", t.navVoice, Mic],
             ["daily", t.navDaily, CalendarCheck],
             ["organic", t.navOrganic, Leaf],
           ] as const).map(([key, label, Icon]) => {

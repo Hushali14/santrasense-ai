@@ -145,6 +145,75 @@ export interface RealtimeStatus {
   open_alerts: number;
   critical_zones: number;
   total_ai_scans: number;
+  active_devices_on?: number;
+  authorized_workers_count?: number;
+  unknown_person_events?: number;
+}
+
+export interface OrchardDevice {
+  device_id: string;
+  name_en: string;
+  name_mr: string;
+  name_hi: string;
+  device_type: "pump" | "motor" | "valve" | "light" | string;
+  zone_id: string;
+  status: "ON" | "OFF";
+  last_updated: string;
+  updated_by: string;
+}
+
+export interface VoiceCommandLog {
+  id: number;
+  created_at: string;
+  language: Lang;
+  transcript: string;
+  intent: string;
+  device_id: string | null;
+  new_state: string | null;
+  response_en: string;
+  response_mr: string;
+  response_hi: string;
+  confidence: number;
+}
+
+export interface VoiceCommandResponse {
+  result: {
+    intent: string;
+    action: string;
+    device_id: string | null;
+    new_state: string | null;
+    confidence: number;
+    response_en: string;
+    response_mr: string;
+    response_hi: string;
+  };
+  log: VoiceCommandLog;
+  devices: OrchardDevice[];
+}
+
+export interface AuthorizedWorker {
+  worker_id: string;
+  name: string;
+  role: string;
+  zone_access: string;
+  phone: string;
+  photo_url: string;
+  active: boolean;
+  added_at: string;
+}
+
+export interface CameraEvent {
+  id: number;
+  created_at: string;
+  zone_id: string;
+  filename: string;
+  snapshot_url: string;
+  person_status: "authorized" | "unknown";
+  matched_worker_id: string | null;
+  matched_worker_name: string | null;
+  confidence: number;
+  notification_sent: number;
+  note: string;
 }
 
 export interface Mission {

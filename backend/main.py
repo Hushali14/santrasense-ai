@@ -26,12 +26,18 @@ from cv_analyzer import (
 from database import get_conn, init_db
 from seed_data import IST, ORCHARD_CENTER, ORCHARD_NAME, now_iso, seed_database
 from datetime import datetime
+from security_engine import analyze_camera_frame, compute_image_signature, save_worker_photo
 from sensor_sim import generate_reading
 from spray_engine import WIND_SAFETY_LIMIT_KMH, build_precision_mission
+from voice_engine import parse_voice_command
 
 BASE_DIR = Path(__file__).parent
 ANNOTATED_DIR = BASE_DIR / "static" / "annotated"
+WORKERS_DIR = BASE_DIR / "static" / "workers"
+SECURITY_DIR = BASE_DIR / "static" / "security"
 ANNOTATED_DIR.mkdir(parents=True, exist_ok=True)
+WORKERS_DIR.mkdir(parents=True, exist_ok=True)
+SECURITY_DIR.mkdir(parents=True, exist_ok=True)
 AI_SERVICE_URL = os.getenv("AI_SERVICE_URL", "http://localhost:8001")
 
 
@@ -81,6 +87,16 @@ class DailyCheckRequest(BaseModel):
     fruit_drop: Literal["none", "low", "medium", "high"]
     soil_feel: Literal["moist", "normal", "dry"]
     note: str = ""
+
+
+class VoiceCommandRequest(BaseModel):
+    transcript: str
+    lang: Literal["en", "hi", "mr"] = "en"
+
+
+class ToggleDeviceRequest(BaseModel):
+    status: Literal["ON", "OFF"] | None = None
+    updated_by: str = "manual_ui"
 
 
 def _row_to_zone(row) -> dict:
@@ -738,6 +754,9 @@ def get_realtime_status():
     open_alerts = conn.execute("SELECT COUNT(*) FROM alerts WHERE status = 'open'").fetchone()[0]
     critical_zones = conn.execute("SELECT COUNT(*) FROM zones WHERE status = 'critical'").fetchone()[0]
     recent_scans = conn.execute("SELECT COUNT(*) FROM detections").fetchone()[0]
+    devices_on = conn.execute("SELECT COUNT(*) FROM orchard_devices WHERE status = 'ON'").fetchone()[0]
+    workers_count = conn.execute("SELECT COUNT(*) FROM authorized_workers WHERE active = 1").fetchone()[0]
+    unknown_events = conn.execute("SELECT COUNT(*) FROM camera_events WHERE person_status = 'unknown'").fetchone()[0]
     conn.close()
 
     wind = float(sensor_row["wind_speed_kmh"]) if sensor_row else 8.8
@@ -751,4 +770,263 @@ def get_realtime_status():
         "open_alerts": int(open_alerts),
         "critical_zones": int(critical_zones),
         "total_ai_scans": int(recent_scans),
+        "active_devices_on": int(devices_on),
+        "authorized_workers_count": int(workers_count),
+        "unknown_person_events": int(unknown_events),
+    }
+
+
+def _row_to_worker(row) -> dict:
+    return {
+        "worker_id": row["worker_id"],
+        "name": row["name"],
+        "role": row["role"],
+        "zone_access": row["zone_access"],
+        "phone": row["phone"],
+        "photo_url": row["photo_url"],
+        "active": bool(row["active"]),
+        "added_at": row["added_at"],
+    }
+
+
+@app.get("/api/devices/status")
+def get_devices_status():
+    conn = get_conn()
+    devices = [dict(r) for r in conn.execute("SELECT * FROM orchard_devices ORDER BY device_id").fetchall()]
+    logs = [dict(r) for r in conn.execute("SELECT * FROM voice_command_logs ORDER BY id DESC LIMIT 12").fetchall()]
+    conn.close()
+    return {"devices": devices, "logs": logs}
+
+
+@app.post("/api/devices/{device_id}/toggle")
+def toggle_device(device_id: str, payload: ToggleDeviceRequest):
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM orchard_devices WHERE device_id = ?", (device_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Device not found.")
+    new_state = payload.status if payload.status else ("OFF" if row["status"] == "ON" else "ON")
+    ts = now_iso()
+    conn.execute(
+        "UPDATE orchard_devices SET status = ?, last_updated = ?, updated_by = ? WHERE device_id = ?",
+        (new_state, ts, payload.updated_by, device_id),
+    )
+    conn.commit()
+    updated = dict(conn.execute("SELECT * FROM orchard_devices WHERE device_id = ?", (device_id,)).fetchone())
+    conn.close()
+    return {"device": updated}
+
+
+@app.post("/api/voice/command")
+def execute_voice_command(payload: VoiceCommandRequest):
+    conn = get_conn()
+    devices = [dict(r) for r in conn.execute("SELECT * FROM orchard_devices ORDER BY device_id").fetchall()]
+    sensor_row = conn.execute("SELECT wind_speed_kmh, moisture_pct FROM sensor_readings ORDER BY id DESC LIMIT 1").fetchone()
+    wind_kmh = float(sensor_row["wind_speed_kmh"]) if sensor_row else 8.8
+    moisture_pct = float(sensor_row["moisture_pct"]) if sensor_row else 44.5
+
+    parsed = parse_voice_command(
+        payload.transcript,
+        payload.lang,
+        wind_kmh=wind_kmh,
+        wind_limit_kmh=WIND_SAFETY_LIMIT_KMH,
+        moisture_pct=moisture_pct,
+        devices=devices,
+    )
+
+    ts = now_iso()
+    if parsed["action"] == "STOP_ALL":
+        conn.execute(
+            "UPDATE orchard_devices SET status = 'OFF', last_updated = ?, updated_by = 'voice_emergency'",
+            (ts,),
+        )
+    elif parsed["device_id"] and parsed["new_state"] in ("ON", "OFF"):
+        conn.execute(
+            "UPDATE orchard_devices SET status = ?, last_updated = ?, updated_by = ? WHERE device_id = ?",
+            (parsed["new_state"], ts, f"voice_{payload.lang}", parsed["device_id"]),
+        )
+
+    conn.execute(
+        """
+        INSERT INTO voice_command_logs (
+            created_at, language, transcript, intent, device_id, new_state,
+            response_en, response_mr, response_hi, confidence
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            ts,
+            payload.lang,
+            payload.transcript.strip(),
+            parsed["intent"],
+            parsed["device_id"],
+            parsed["new_state"],
+            parsed["response_en"],
+            parsed["response_mr"],
+            parsed["response_hi"],
+            parsed["confidence"],
+        ),
+    )
+    conn.commit()
+    updated_devices = [dict(r) for r in conn.execute("SELECT * FROM orchard_devices ORDER BY device_id").fetchall()]
+    latest_log = dict(conn.execute("SELECT * FROM voice_command_logs ORDER BY id DESC LIMIT 1").fetchone())
+    conn.close()
+
+    return {
+        "result": parsed,
+        "log": latest_log,
+        "devices": updated_devices,
+    }
+
+
+@app.get("/api/security/workers")
+def list_authorized_workers():
+    conn = get_conn()
+    workers = [
+        _row_to_worker(r)
+        for r in conn.execute("SELECT * FROM authorized_workers ORDER BY added_at DESC, worker_id ASC").fetchall()
+    ]
+    events = [dict(r) for r in conn.execute("SELECT * FROM camera_events ORDER BY id DESC LIMIT 15").fetchall()]
+    conn.close()
+    return {"workers": workers, "events": events}
+
+
+@app.post("/api/security/workers")
+async def add_authorized_worker(
+    name: str = Form(...),
+    role: str = Form("Farm Worker"),
+    zone_access: str = Form("ALL"),
+    phone: str = Form(""),
+    file: UploadFile = File(...),
+):
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Worker photo is required.")
+    clean_name = name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Worker name is required.")
+
+    try:
+        sig = compute_image_signature(raw_bytes)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not read uploaded image file.")
+
+    conn = get_conn()
+    count = conn.execute("SELECT COUNT(*) FROM authorized_workers").fetchone()[0] + 1
+    worker_id = f"WRK-{count:03d}"
+    while conn.execute("SELECT 1 FROM authorized_workers WHERE worker_id = ?", (worker_id,)).fetchone():
+        count += 1
+        worker_id = f"WRK-{count:03d}"
+
+    photo_filename = save_worker_photo(raw_bytes, WORKERS_DIR, worker_id)
+    photo_url = f"/static/workers/{photo_filename}"
+    ts = now_iso()
+
+    conn.execute(
+        """
+        INSERT INTO authorized_workers (
+            worker_id, name, role, zone_access, phone, photo_url, signature_json, active, added_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+        """,
+        (worker_id, clean_name, role.strip() or "Farm Worker", zone_access.strip() or "ALL", phone.strip(), photo_url, json.dumps(sig), ts),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM authorized_workers WHERE worker_id = ?", (worker_id,)).fetchone()
+    conn.close()
+    return {"worker": _row_to_worker(row), "engine": sig.get("engine", "pillow-signature")}
+
+
+@app.patch("/api/security/workers/{worker_id}/toggle")
+def toggle_worker_active(worker_id: str):
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM authorized_workers WHERE worker_id = ?", (worker_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Worker not found.")
+    new_active = 0 if row["active"] else 1
+    conn.execute("UPDATE authorized_workers SET active = ? WHERE worker_id = ?", (new_active, worker_id))
+    conn.commit()
+    updated = conn.execute("SELECT * FROM authorized_workers WHERE worker_id = ?", (worker_id,)).fetchone()
+    conn.close()
+    return {"worker": _row_to_worker(updated)}
+
+
+@app.delete("/api/security/workers/{worker_id}")
+def delete_authorized_worker(worker_id: str):
+    conn = get_conn()
+    cur = conn.execute("DELETE FROM authorized_workers WHERE worker_id = ?", (worker_id,))
+    conn.commit()
+    conn.close()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Worker not found.")
+    return {"status": "deleted", "worker_id": worker_id}
+
+
+@app.post("/api/security/camera/analyze")
+async def analyze_security_camera(zone_id: str = Form("Z-A1"), file: UploadFile = File(...)):
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Camera image file is empty.")
+
+    conn = get_conn()
+    workers = [dict(r) for r in conn.execute("SELECT * FROM authorized_workers").fetchall()]
+    try:
+        analysis = analyze_camera_frame(raw_bytes, file.filename or "camera.jpg", workers, SECURITY_DIR)
+    except Exception:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Could not analyze uploaded camera image.")
+
+    snapshot_url = f"/static/security/{analysis['snapshot_filename']}"
+    ts = now_iso()
+    if analysis["person_status"] == "authorized":
+        note = f"Authorized worker {analysis['matched_worker_name']} detected — alert suppressed."
+    else:
+        note = f"Unknown person detected in {zone_id} — intrusion notification sent."
+
+    cur = conn.execute(
+        """
+        INSERT INTO camera_events (
+            created_at, zone_id, filename, snapshot_url, person_status,
+            matched_worker_id, matched_worker_name, confidence, notification_sent, note
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            ts,
+            zone_id,
+            file.filename or "camera.jpg",
+            snapshot_url,
+            analysis["person_status"],
+            analysis["matched_worker_id"],
+            analysis["matched_worker_name"],
+            analysis["confidence"],
+            1 if analysis["notification_sent"] else 0,
+            note,
+        ),
+    )
+    event_id = cur.lastrowid
+
+    # Smart Notification Rule: ONLY create an alert for unknown persons!
+    if analysis["notification_sent"]:
+        conn.execute(
+            """
+            INSERT INTO alerts (created_at, zone_id, severity, category, title, message_en, message_mr, message_hi, confidence, status)
+            VALUES (?, ?, 'warning', 'security', ?, ?, ?, ?, ?, 'open')
+            """,
+            (
+                ts,
+                zone_id,
+                f"Unknown person detected in {zone_id}",
+                f"Camera detected an unrecognized person in {zone_id}. Please verify orchard perimeter.",
+                f"कॅमेऱ्याला झोन {zone_id} मध्ये अनोळखी व्यक्ती दिसली आहे. कृपया बागेची पाहणी करा.",
+                f"कैमरे में ज़ोन {zone_id} में एक अज्ञात व्यक्ति दिखा है। कृपया बाग की जांच करें।",
+                analysis["confidence"],
+            ),
+        )
+
+    conn.commit()
+    event_row = dict(conn.execute("SELECT * FROM camera_events WHERE id = ?", (event_id,)).fetchone())
+    conn.close()
+    return {
+        "event": event_row,
+        "engine": analysis["engine"],
+        "notification_suppressed": not analysis["notification_sent"],
     }

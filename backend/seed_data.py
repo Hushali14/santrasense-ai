@@ -1,12 +1,15 @@
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from database import get_conn
+from security_engine import compute_image_signature, make_demo_worker_avatar
 
 
 ORCHARD_NAME = "Katol Demo Block A — Nagpur Mandarin (20 Acres)"
 ORCHARD_CENTER = [21.2725, 78.5872]
 IST = timezone(timedelta(hours=5, minutes=30))
+WORKERS_DIR = Path(__file__).parent / "static" / "workers"
 
 
 def now_iso() -> str:
@@ -191,7 +194,19 @@ def seed_database(force: bool = False) -> None:
         return
 
     if force:
-        for table in ("trees", "zones", "sensor_readings", "alerts", "detections", "daily_checks", "missions"):
+        for table in (
+            "trees",
+            "zones",
+            "sensor_readings",
+            "alerts",
+            "detections",
+            "daily_checks",
+            "missions",
+            "orchard_devices",
+            "voice_command_logs",
+            "authorized_workers",
+            "camera_events",
+        ):
             cur.execute(f"DELETE FROM {table}")
 
     ts = now_iso()
@@ -375,6 +390,51 @@ def seed_database(force: bool = False) -> None:
                 note,
             ),
         )
+
+    # Seed smart orchard devices controlled by multilingual voice commands
+    starter_devices = [
+        ("water_pump", "Water Pump (Main Borewell)", "पाण्याचा पंप (मुख्य बोरवेल)", "पानी का पंप (मुख्य बोरवेल)", "pump", "Z-A1", "OFF", ts, "system"),
+        ("irrigation_motor", "Irrigation Motor (Drip Header)", "सिंचन मोटर (ठिबक मुख्य)", "सिंचाई मोटर (ड्रिप हेडर)", "motor", "Z-A2", "OFF", ts, "system"),
+        ("drip_z_a2", "Zone A2 Drip Valve", "झोन A2 ठिबक व्हॉल्व्ह", "ज़ोन A2 ड्रिप वाल्व", "valve", "Z-A2", "OFF", ts, "system"),
+        ("orchard_lights", "Orchard Perimeter Lights", "बाग सुरक्षा दिवे", "बाग की सुरक्षा लाइट्स", "light", "ALL", "OFF", ts, "system"),
+    ]
+    cur.executemany(
+        """
+        INSERT INTO orchard_devices (
+            device_id, name_en, name_mr, name_hi, device_type, zone_id, status, last_updated, updated_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        starter_devices,
+    )
+
+    # Seed 2 authorized demo workers with lightweight visual signatures
+    demo_workers = [
+        ("WRK-001", "Ramesh Patil", "Field Supervisor", "ALL", "+91-98220-00101", (6, 95, 70)),
+        ("WRK-002", "Sunita Deshmukh", "Spray Operator", "Z-B2", "+91-98220-00202", (15, 76, 129)),
+    ]
+    for wid, wname, wrole, wzone, wphone, color in demo_workers:
+        avatar_name = f"{wid.lower()}_demo.jpg"
+        avatar_path = WORKERS_DIR / avatar_name
+        img_bytes = make_demo_worker_avatar(avatar_path, wname, wrole, color)
+        sig = compute_image_signature(img_bytes)
+        cur.execute(
+            """
+            INSERT INTO authorized_workers (
+                worker_id, name, role, zone_access, phone, photo_url, signature_json, active, added_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (wid, wname, wrole, wzone, wphone, f"/static/workers/{avatar_name}", json.dumps(sig), ts),
+        )
+
+    cur.execute(
+        """
+        INSERT INTO camera_events (
+            created_at, zone_id, filename, snapshot_url, person_status,
+            matched_worker_id, matched_worker_name, confidence, notification_sent, note
+        ) VALUES (?, 'Z-A1', 'ramesh_morning_entry.jpg', '/static/workers/wrk-001_demo.jpg', 'authorized', 'WRK-001', 'Ramesh Patil', 0.94, 0, 'Authorized worker recognized — notification suppressed.')
+        """,
+        (ts,),
+    )
 
     conn.commit()
     conn.close()

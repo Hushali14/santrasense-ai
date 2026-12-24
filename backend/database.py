@@ -134,6 +134,58 @@ def init_db() -> None:
             decision_note TEXT,
             decided_at TEXT
         );
+
+        CREATE TABLE IF NOT EXISTS orchard_devices (
+            device_id TEXT PRIMARY KEY,
+            name_en TEXT NOT NULL,
+            name_mr TEXT NOT NULL,
+            name_hi TEXT NOT NULL,
+            device_type TEXT NOT NULL,
+            zone_id TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'OFF',
+            last_updated TEXT NOT NULL,
+            updated_by TEXT NOT NULL DEFAULT 'system'
+        );
+
+        CREATE TABLE IF NOT EXISTS voice_command_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            language TEXT NOT NULL,
+            transcript TEXT NOT NULL,
+            intent TEXT NOT NULL,
+            device_id TEXT,
+            new_state TEXT,
+            response_en TEXT NOT NULL,
+            response_mr TEXT NOT NULL,
+            response_hi TEXT NOT NULL,
+            confidence REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS authorized_workers (
+            worker_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL,
+            zone_access TEXT NOT NULL DEFAULT 'ALL',
+            phone TEXT DEFAULT '',
+            photo_url TEXT NOT NULL,
+            signature_json TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1,
+            added_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS camera_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            zone_id TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            snapshot_url TEXT NOT NULL,
+            person_status TEXT NOT NULL,
+            matched_worker_id TEXT,
+            matched_worker_name TEXT,
+            confidence REAL NOT NULL,
+            notification_sent INTEGER NOT NULL DEFAULT 0,
+            note TEXT DEFAULT ''
+        );
         """
     )
     # Safe additive migrations for older local SQLite files

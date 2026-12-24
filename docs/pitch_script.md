@@ -19,7 +19,9 @@
    - Switch to **Normal Wind**, open **Farmer Mobile View**, toggle **मराठी (Marathi)**, tap **Listen**, and tap **Approve Spot Spray**.
    - Return to map to watch the drone fly **only** the targeted zone!
 
-5. **3:45–4:30 | Low-Cost FPO Model & ROI Calculator**
+5. **3:45–4:30 | Multilingual Voice Control, Authorized Worker Camera & ROI**
+   - Open **Voice & Security** (or the **Voice** tab in the Farmer Mobile View) → speak or tap a command in English, Hindi, or Marathi (e.g., *"Turn on the water pump."*, *"पानी का पंप चालू करो।"*, *"पाण्याचा पंप सुरू करा."*, *"Stop the irrigation motor."*, or ask wind/moisture status) to control orchard devices live.
+   - Under **Authorized Worker Camera**, upload a worker's photo → test recognizing an authorized worker (**alert suppressed**) vs. an unknown person (**security alert triggered**).
    - Open **Economics & ROI** tab → toggle **FPO / Rental CHC** vs. Own Drone Rig to show how smallholders avoid capex.
 
 6. **4:30–5:00 | Honest Scope & Next Steps**
@@ -32,3 +34,5 @@
   - *A:* They don't buy one! Our Economics tab models **FPO / Custom Hiring Centre drone-as-a-service** so growers pay per targeted acre instead of capex.
 - **Q: What if the AI makes a mistake and sprays healthy trees or wrong chemicals?**
   - *A:* Three guardrails: (1) human-in-the-loop approval mandatory, (2) `<70%` confidence forces manual scouting, (3) wind-speed lock blocks spraying above 15 km/h to prevent drift.
+- **Q: How does the Authorized Worker Camera avoid spamming farmers with false alerts?**
+  - *A:* Farmers upload photos of authorized staff (supervisors, spray operators). Today's MVP uses a lightweight image-signature matcher (dHash + RGB/luma descriptor) so it runs fast and safely on Render's free tier without heavy GPU dependencies. Matched active workers are logged with **notifications suppressed**, while unknown persons raise an alert. On dedicated edge/GPU hardware, it upgrades cleanly to full neural face embeddings.

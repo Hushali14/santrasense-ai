@@ -15,6 +15,10 @@ dist/
 # Generated runtime files
 backend/static/annotated/*
 !backend/static/annotated/.gitkeep
+backend/static/security/*.jpg
+backend/static/workers/*.jpg
+!backend/static/workers/wrk-001_demo.jpg
+!backend/static/workers/wrk-002_demo.jpg
 ai-service/tmp_out/
 ai-service/models/*.pt
 .env
